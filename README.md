@@ -51,10 +51,12 @@ answered; `(Z80 nmi! cpu)` is the other line. An IN that stops a run waits
 for `(Z80 input! cpu BYTE)`, which puts the byte where the instruction
 wanted it and sets the flags `IN r,(C)` sets.
 
-Bits 3 and 5 of the Z80's flag byte follow the result where an instruction
-sets the flags from one; the cases where the chip takes them from
-elsewhere are not modelled, nor are the undocumented ED opcodes or the DD
-CB forms that also copy to a register.
+Bits 3 and 5 of the Z80's flag byte are as the chip has them, those of
+BIT, the block moves and the block compares among them; BIT on memory
+shows MEMPTR, the chip's hidden address register, which is kept for it
+and can be read as `(Z80 get cpu 'memptr)`. Not modelled are bits 3 and 5
+after SCF and CCF that follow a flag change, the undocumented ED opcodes,
+and the DD CB forms that also copy to a register.
 
 ## A machine's ports in the processor
 
@@ -87,9 +89,10 @@ Membership Card's one port in [x-z80mc](https://github.com/jonruttan/x-z80mc).
   two places, both its own: it leaves `LD IXH,IXL` undone and counts
   `ADC A,H` as 7 states.
 - The Z80 passes all 67 groups of ZEXDOC, Frank Cringle's exerciser of
-  the documented instructions and flags, in 46,734,980,009 states, under
-  four minutes compiled (`x -q -f examples/cpm.x -- -z zexdoc.com`).
-  ZEXDOC is GPL and is not kept here; it is in
+  the documented instructions and flags, and all 67 of ZEXALL, which
+  checks bits 3 and 5 too: 46,734,980,009 states each, under four minutes
+  compiled (`x -q -f examples/cpm.x -- -z zexall.com`). Both are GPL and
+  are not kept here; they are in
   [agn453/ZEXALL](https://github.com/agn453/ZEXALL).
 
 ## Using it

@@ -21,9 +21,14 @@
 ;   prefix and its instruction.
 ; - The flags.  S Z H P/V N C are as Zilog documents them.  Bits 3 and 5
 ;   of the flag byte are copies of the result's where an instruction sets
-;   the flags from a result, which is right for most; the cases where the
-;   chip takes them from elsewhere (BIT on memory, the block instructions,
-;   SCF and CCF after a flag change) are not modelled.
+;   the flags from a result, which is right for most.  Where the chip takes
+;   them from elsewhere they are as it has them: BIT from the register, or
+;   on memory from MEMPTR's high byte; LDI and LDD from A plus the byte
+;   moved, CPI and CPD from A less the byte less H.  MEMPTR, the chip's
+;   hidden address register, is kept for that: loads and stores through an
+;   address, jumps, calls, returns, 16-bit arithmetic on HL, ports and the
+;   block instructions set it as Zilog's chip does.  SCF and CCF after a
+;   flag change are not modelled.
 ; - Interrupts.  The interrupt line is a level: (Z80 interrupt! cpu on)
 ;   holds it, and while it is held and interrupts are enabled the
 ;   processor takes one between instructions: in mode 2 through the table
@@ -97,6 +102,8 @@
 (def %R2 52)
 (def %SUB 53)       ; the opcode after a CB or ED
 (def %SWAPPED 54)   ; 1 while HL and an index register are changed over
+(def %WZ 55)        ; MEMPTR, the chip's hidden address, whose high byte
+                    ; BIT n,(HL) shows in bits 3 and 5
 (def %ALT 56)       ; B' C' D' E' H' L', then F' at 62 and A' at 63
 (def %words 64)
 
@@ -222,6 +229,10 @@
 (def %signed (fn (_ e) `(- (& (+ ,e 128) 255) 128)))
 (def %rd16 (fn (_ addr) `(+ ,(%rd addr) (<< ,(%rd (%w16 `(+ ,addr 1))) 8))))
 (def %ea (%m %EA))
+
+(def %wz (fn (_ e) (%s %WZ (%w16 e))))
+; The low byte LO plus one, with HI above it: what a store of A leaves.
+(def %wz-a (fn (_ lo) (%s %WZ `(+ (<< ,(%m %A) 8) (& (+ ,lo 1) 255)))))
 
 (def %pair-set
   (fn (_ hi lo e)
@@ -382,6 +393,7 @@
                ,(%s %PC (%w16 `(+ ,(%m %PC) 1)))
                ,(%s %R `(+ ,(%m %R) 1)))
            (do ,(%s %EA (%w16 `(+ (%mem-ref-at a (+ 29 ,(%m %PFX))) ,(%signed (%m %T1)))))
+               ,(%s %WZ (%m %EA))
                ,(%s %SUB (%m %T2))
                ,(%s %PC (%w16 `(+ ,(%m %PC) 2)))))
          ,(%s %T3 `(if ,mem ,(%rd %ea) ,(%r z)))
@@ -391,7 +403,9 @@
          (if (< ,op 64)
            (do ,(%tree y %rot 0 7) ,(put (%m %R0)))
            (if (< ,op 128)
-             ,(%s %F `(+ (+ (+ ,%cy 16) (& ,(%m %T3) 40))
+             ; Bits 3 and 5 are the register's, or on memory MEMPTR's high
+             ; byte's.
+             ,(%s %F `(+ (+ (+ ,%cy 16) (& (if ,mem (>> ,(%m %WZ) 8) ,(%m %T3)) 40))
                          (if (= (& ,(%m %T3) ,bit) 0) 68 (& ,bit 128))))
              (if (< ,op 192)
                ,(put `(- ,(%m %T3) (& ,(%m %T3) ,bit)))
@@ -417,34 +431,43 @@
         (match
           ((int= kind 0)                                    ; LDI LDD LDIR LDDR
             (states 16
-              `(do ,(%wr %de (%rd %hl))
+              `(do ,(%s %T3 (%rd %hl))
+                   ,(%wr %de (%m %T3))
                    ,(%pair-set %H %L `(+ ,%hl ,(step up)))
                    ,(%pair-set %D %E `(+ ,%de ,(step up)))
                    ,(%pair-set %B %C `(+ ,%bc 65535))
-                   ,(%s %F `(+ (& ,(%m %F) 193) (if (= ,%bc 0) 0 4)))
+                   ; Bits 3 and 5 are bits 3 and 1 of A plus the byte moved.
+                   ,(%s %R0 `(+ ,(%m %A) ,(%m %T3)))
+                   ,(%s %F `(+ (+ (& ,(%m %F) 193) (if (= ,%bc 0) 0 4))
+                               (+ (& ,(%m %R0) 8) (<< (& ,(%m %R0) 2) 4))))
                    ,(if repeat
-                      `(if (= ,%bc 0) 0 (do ,(%s %PC (%w16 `(- ,(%m %PC) 2))) ,(%s %XC 21)))
+                      `(if (= ,%bc 0) 0 (do ,(%s %PC (%w16 `(- ,(%m %PC) 2))) ,(%wz `(+ ,(%m %PC) 1)) ,(%s %XC 21)))
                       0))))
           ((int= kind 1)                                    ; CPI CPD CPIR CPDR
             (states 16
               `(do ,(%s %T3 (%rd %hl))
+                   ,(%wz `(+ ,(%m %WZ) ,(step up)))
                    ,(%s %R0 `(& (+ (+ ,(%m %A) (- 255 ,(%m %T3))) 1) 255))
                    ,(%pair-set %H %L `(+ ,%hl ,(step up)))
                    ,(%s %R1 (%w16 `(+ ,%bc 65535)))
                    ,(%s %B `(>> ,(%m %R1) 8))
                    ,(%s %C (%low (%m %R1)))
                    ,(%s %R0 `(& (+ (+ ,(%m %A) (- 255 ,(%m %T3))) 1) 255))
-                   ,(%s %F `(+ (+ (+ (+ ,%cy 2) (& ,(%sz (%m %R0)) 192))
-                                  (- 16 (& (+ (+ (& ,(%m %A) 15) (- 15 (& ,(%m %T3) 15))) 1) 16)))
-                               (if (= ,(%m %R1) 0) 0 4)))
+                   ,(%s %T2 `(- 16 (& (+ (+ (& ,(%m %A) 15) (- 15 (& ,(%m %T3) 15))) 1) 16)))
+                   ; Bits 3 and 5 are bits 3 and 1 of the difference less H.
+                   ,(%s %VAL `(+ ,(%m %R0) (- 256 (>> ,(%m %T2) 4))))
+                   ,(%s %F `(+ (+ (+ (+ ,%cy 2) (& ,(%sz (%m %R0)) 192)) ,(%m %T2))
+                               (+ (if (= ,(%m %R1) 0) 0 4)
+                                  (+ (& ,(%m %VAL) 8) (<< (& ,(%m %VAL) 2) 4)))))
                    ,(if repeat
                       `(if (= ,(%m %R1) 0) 0
                          (if (= ,(%m %R0) 0) 0
-                           (do ,(%s %PC (%w16 `(- ,(%m %PC) 2))) ,(%s %XC 21))))
+                           (do ,(%s %PC (%w16 `(- ,(%m %PC) 2))) ,(%wz `(+ ,(%m %PC) 1)) ,(%s %XC 21))))
                       0))))
           ((int= kind 2)                                    ; INI IND INIR INDR
             (states 16
               `(do ,port-c
+                   ,(%wz `(+ ,%bc ,(step up)))
                    ,(%s %B `(& (+ ,(%m %B) 255) 255))
                    ,(%s %F `(+ (+ ,%cy 2) (if (= ,(%m %B) 0) 64 0)))
                    ,(if repeat
@@ -456,6 +479,7 @@
               `(do ,(%s %VAL (%rd %hl))
                    ,(%pair-set %H %L `(+ ,%hl ,(step up)))
                    ,(%s %B `(& (+ ,(%m %B) 255) 255))
+                   ,(%wz `(+ ,%bc ,(step up)))
                    ,port-c
                    ,(%s %F `(+ (+ ,%cy 2) (if (= ,(%m %B) 0) 64 0)))
                    ,(if repeat
@@ -467,13 +491,14 @@
       ((int< 127 op)
         (if (if (int< op 160) #t (int< 3 z)) (%s %XC 8)
           (block even (int< 5 y))))
-      ((int= z 0) (states 12 `(do ,port-c ,(%in-do in (int+ 8 y)))))                         ; IN r,(C)
-      ((int= z 1) (states 12 `(do ,port-c ,(%s %VAL (if (int= y 6) 0 (%m y))) ,out)))         ; OUT (C),r
+      ((int= z 0) (states 12 `(do ,port-c ,(%wz `(+ ,%bc 1)) ,(%in-do in (int+ 8 y)))))                         ; IN r,(C)
+      ((int= z 1) (states 12 `(do ,port-c ,(%wz `(+ ,%bc 1)) ,(%s %VAL (if (int= y 6) 0 (%m y))) ,out)))         ; OUT (C),r
       ((int= z 2)
         (states 15
           (if even
             ; SBC HL,rp as HL + (65535 - rp) + (1 - carry)
-            `(do ,(%s %T3 `(- 65535 ,(%rp rp)))
+            `(do ,(%wz `(+ ,%hl 1))
+                 ,(%s %T3 `(- 65535 ,(%rp rp)))
                  ,(%s %R1 `(+ (+ ,%hl ,(%m %T3)) (- 1 ,%cy)))
                  ,(%s %F `(+ (+ (+ (+ (+ (& (>> ,(%m %R1) 8) 168) (if (= (& ,(%m %R1) 65535) 0) 64 0))
                                       (- 1 (>> ,(%m %R1) 16)))
@@ -481,7 +506,8 @@
                                 (if (= (>> (+ (+ (& ,%hl 32767) (& ,(%m %T3) 32767)) (- 1 ,%cy)) 15) (>> ,(%m %R1) 16)) 0 4))
                              2))
                  ,(%s %H `(& (>> ,(%m %R1) 8) 255)) ,(%s %L (%low (%m %R1))))
-            `(do ,(%s %T3 (%rp rp))                          ; ADC HL,rp
+            `(do ,(%wz `(+ ,%hl 1))                         ; ADC HL,rp
+                 ,(%s %T3 (%rp rp))
                  ,(%s %R1 `(+ (+ ,%hl ,(%m %T3)) ,%cy))
                  ,(%s %F `(+ (+ (+ (+ (& (>> ,(%m %R1) 8) 168) (if (= (& ,(%m %R1) 65535) 0) 64 0))
                                    (>> ,(%m %R1) 16))
@@ -492,13 +518,14 @@
         (states 20
           `(do ,(%s %T3 nn)
                ,(%s %PC (%w16 `(+ ,(%m %PC) 2)))
+               ,(%wz `(+ ,(%m %T3) 1))
                ,(if even
                   `(do ,(%s %R1 (%rp rp))                    ; LD (nn),rp
                        ,(%wr (%m %T3) (%low (%m %R1)))
                        ,(%wr (%w16 `(+ ,(%m %T3) 1)) `(>> ,(%m %R1) 8)))
                   (%rp-set rp (%rd16 (%m %T3)))))))          ; LD rp,(nn)
       ((int= z 4) (states 8 `(do ,(%s %T3 (%m %A)) ,(%s %A 0) ,(%sub (%m %T3) 0 #f))))         ; NEG
-      ((int= z 5) (states 14 `(do ,%pop ,(%s %PC (%m %R1)) ,(%s %IFF1 (%m %IFF2)))))          ; RETN RETI
+      ((int= z 5) (states 14 `(do ,%pop ,(%s %PC (%m %R1)) ,(%s %WZ (%m %R1)) ,(%s %IFF1 (%m %IFF2)))))          ; RETN RETI
       ((int= z 6) (states 8 (%s %IM (match ((int= (int& y 3) 2) 1) ((int= (int& y 3) 3) 2) (#t 0)))))
       (#t
         (match
@@ -510,13 +537,15 @@
                                      ,(%s %F `(+ (+ ,%cy ,(%sz (%m %A))) (* 4 ,(%m %IFF2)))))))
           ((int= y 4)                                       ; RRD
             (states 18
-              `(do ,(%s %T3 (%rd %hl))
+              `(do ,(%wz `(+ ,%hl 1))
+                   ,(%s %T3 (%rd %hl))
                    ,(%wr %hl `(+ (<< (& ,(%m %A) 15) 4) (>> ,(%m %T3) 4)))
                    ,(%s %A `(+ (& ,(%m %A) 240) (& ,(%m %T3) 15)))
                    ,(%s %F `(+ ,%cy ,(%szp (%m %A)))))))
           ((int= y 5)                                       ; RLD
             (states 18
-              `(do ,(%s %T3 (%rd %hl))
+              `(do ,(%wz `(+ ,%hl 1))
+                   ,(%s %T3 (%rd %hl))
                    ,(%wr %hl `(+ (& (<< ,(%m %T3) 4) 255) (& ,(%m %A) 15)))
                    ,(%s %A `(+ (& ,(%m %A) 240) (>> ,(%m %T3) 4)))
                    ,(%s %F `(+ ,%cy ,(%szp (%m %A)))))))
@@ -538,7 +567,7 @@
     (def z (int& op 7))
     (def rp (int>> y 1))
     (def even (int= (int& y 1) 0))
-    (def jr `(do ,(%s %PC (%w16 `(+ ,(%m %PC) ,(%signed (%m %T1))))) ,(%s %XC 5)))
+    (def jr `(do ,(%s %PC (%w16 `(+ ,(%m %PC) ,(%signed (%m %T1))))) ,(%s %WZ (%m %PC)) ,(%s %XC 5)))
     (match
       ((int< op 64)
         (match
@@ -548,12 +577,13 @@
               ((int= y 1) `(do ,(%swap %A (int+ %ALT 7)) ,(%swap %F (int+ %ALT 6))))           ; EX AF,AF'
               ((int= y 2) `(do ,(%s %B `(& (+ ,(%m %B) 255) 255))                             ; DJNZ
                                (if (= ,(%m %B) 0) 0 ,jr)))
-              ((int= y 3) `(do ,(%s %PC (%w16 `(+ ,(%m %PC) ,(%signed (%m %T1))))) 0))        ; JR
+              ((int= y 3) `(do ,(%s %PC (%w16 `(+ ,(%m %PC) ,(%signed (%m %T1))))) ,(%s %WZ (%m %PC))))  ; JR
               (#t `(if ,(%cond (int- y 4)) ,jr 0))))        ; JR cc
           ((int= z 1)
             (if even
               (%rp-set rp %imm16)                           ; LD rp,nn
-              `(do ,(%s %R1 `(+ ,%hl ,(%rp rp)))            ; ADD HL,rp
+              `(do ,(%wz `(+ ,%hl 1))                       ; ADD HL,rp
+                   ,(%s %R1 `(+ ,%hl ,(%rp rp)))
                    ,(%s %F `(+ (+ (+ (& ,(%m %F) 196) (>> ,(%m %R1) 16))
                                   (& (>> (+ (& ,%hl 4095) (& ,(%rp rp) 4095)) 8) 16))
                                (& (>> ,(%m %R1) 8) 40)))
@@ -561,14 +591,14 @@
                    ,(%s %L (%low (%m %R1))))))
           ((int= z 2)
             (match
-              ((int= y 0) (%wr %bc (%m %A)))
-              ((int= y 1) (%s %A (%rd %bc)))
-              ((int= y 2) (%wr %de (%m %A)))
-              ((int= y 3) (%s %A (%rd %de)))
-              ((int= y 4) `(do ,(%wr %imm16 (%m %L)) ,(%wr (%w16 `(+ ,%imm16 1)) (%m %H))))
-              ((int= y 5) `(do ,(%s %L (%rd %imm16)) ,(%s %H (%rd (%w16 `(+ ,%imm16 1))))))
-              ((int= y 6) (%wr %imm16 (%m %A)))
-              (#t (%s %A (%rd %imm16)))))
+              ((int= y 0) `(do ,(%wr %bc (%m %A)) ,(%wz-a (%m %C))))
+              ((int= y 1) `(do ,(%s %A (%rd %bc)) ,(%wz `(+ ,%bc 1))))
+              ((int= y 2) `(do ,(%wr %de (%m %A)) ,(%wz-a (%m %E))))
+              ((int= y 3) `(do ,(%s %A (%rd %de)) ,(%wz `(+ ,%de 1))))
+              ((int= y 4) `(do ,(%wr %imm16 (%m %L)) ,(%wr (%w16 `(+ ,%imm16 1)) (%m %H)) ,(%wz `(+ ,%imm16 1))))
+              ((int= y 5) `(do ,(%s %L (%rd %imm16)) ,(%s %H (%rd (%w16 `(+ ,%imm16 1)))) ,(%wz `(+ ,%imm16 1))))
+              ((int= y 6) `(do ,(%wr %imm16 (%m %A)) ,(%wz-a (%m %T1))))
+              (#t `(do ,(%s %A (%rd %imm16)) ,(%wz `(+ ,%imm16 1))))))
           ((int= z 3) (%rp-set rp `(+ ,(%rp rp) ,(if even 1 65535))))
           ((int= z 4) `(do ,(%s %T3 (%reg y)) ,%inc ,(%reg-set y (%m %R0))))
           ((int= z 5) `(do ,(%s %T3 (%reg y)) ,%dec ,(%reg-set y (%m %R0))))
@@ -606,42 +636,43 @@
               (#t (%s %F `(+ (+ (+ (& ,(%m %F) 196) (<< ,%cy 4)) (- 1 ,%cy)) (& ,(%m %A) 40))))))))  ; CCF
       (#t
         (match
-          ((int= z 0) `(if ,(%cond y) (do ,%pop ,(%s %PC (%m %R1)) ,(%s %XC 6)) 0))           ; RET cc
+          ((int= z 0) `(if ,(%cond y) (do ,%pop ,(%s %PC (%m %R1)) ,(%s %WZ (%m %R1)) ,(%s %XC 6)) 0))           ; RET cc
           ((int= z 1)
             (match
               ((if even (int= rp 3) #f) `(do ,%pop ,(%s %A `(>> ,(%m %R1) 8)) ,(%s %F (%low (%m %R1)))))  ; POP AF
               (even `(do ,%pop ,(%rp-set rp (%m %R1))))     ; POP
-              ((int= rp 0) `(do ,%pop ,(%s %PC (%m %R1))))  ; RET
+              ((int= rp 0) `(do ,%pop ,(%s %PC (%m %R1)) ,(%s %WZ (%m %R1))))  ; RET
               ((int= rp 1)                                  ; EXX
                 `(do ,(%swap %B %ALT) ,(%swap %C (int+ %ALT 1)) ,(%swap %D (int+ %ALT 2))
                      ,(%swap %E (int+ %ALT 3)) ,(%swap %H (int+ %ALT 4)) ,(%swap %L (int+ %ALT 5))))
               ((int= rp 2) (%s %PC %hl))                    ; JP (HL)
               (#t (%s %SP %hl))))                           ; LD SP,HL
-          ((int= z 2) `(if ,(%cond y) ,(%s %PC %imm16) 0))  ; JP cc
+          ((int= z 2) `(do ,(%s %WZ %imm16) (if ,(%cond y) ,(%s %PC %imm16) 0)))  ; JP cc
           ((int= z 3)
             (match
-              ((int= y 0) (%s %PC %imm16))                  ; JP
+              ((int= y 0) `(do ,(%s %PC %imm16) ,(%s %WZ %imm16)))  ; JP
               ((int= y 1) %cb)
-              ((int= y 2) `(do ,(%s %PORT (%m %T1)) ,(%s %PORTH (%m %A)) ,(%s %VAL (%m %A)) ,out))  ; OUT (n),A
-              ((int= y 3) `(do ,(%s %PORT (%m %T1)) ,(%s %PORTH (%m %A)) ,(%in-do in %A)))   ; IN A,(n)
+              ((int= y 2) `(do ,(%s %PORT (%m %T1)) ,(%s %PORTH (%m %A)) ,(%s %VAL (%m %A)) ,(%wz-a (%m %T1)) ,out))  ; OUT (n),A
+              ((int= y 3) `(do ,(%s %PORT (%m %T1)) ,(%s %PORTH (%m %A)) ,(%wz `(+ (<< ,(%m %A) 8) (+ ,(%m %T1) 1))) ,(%in-do in %A)))   ; IN A,(n)
               ((int= y 4)                                   ; EX (SP),HL
                 `(do ,(%s %R0 %hl)
                      ,(%s %L (%rd (%m %SP)))
                      ,(%s %H (%rd (%w16 `(+ ,(%m %SP) 1))))
                      ,(%wr (%m %SP) (%low (%m %R0)))
-                     ,(%wr (%w16 `(+ ,(%m %SP) 1)) `(>> ,(%m %R0) 8))))
+                     ,(%wr (%w16 `(+ ,(%m %SP) 1)) `(>> ,(%m %R0) 8))
+                     ,(%s %WZ %hl)))
               ((int= y 5) `(do ,(%swap %H %D) ,(%swap %L %E)))                                ; EX DE,HL
               ((int= y 6) `(do ,(%s %IFF1 0) ,(%s %IFF2 0) ,(%s %EIP 0) ,(%s %EIW 0)))        ; DI
               (#t (%s %EIP 1))))                            ; EI
-          ((int= z 4) `(if ,(%cond y) (do ,(%push (%m %PC)) ,(%s %PC %imm16) ,(%s %XC 7)) 0)) ; CALL cc
+          ((int= z 4) `(do ,(%s %WZ %imm16) (if ,(%cond y) (do ,(%push (%m %PC)) ,(%s %PC %imm16) ,(%s %XC 7)) 0))) ; CALL cc
           ((int= z 5)
             (match
               (even (%push (if (int= rp 3) `(+ (<< ,(%m %A) 8) ,(%m %F)) (%rp rp))))          ; PUSH
-              ((int= rp 0) `(do ,(%push (%m %PC)) ,(%s %PC %imm16)))                          ; CALL
+              ((int= rp 0) `(do ,(%push (%m %PC)) ,(%s %PC %imm16) ,(%s %WZ %imm16)))          ; CALL
               ((int= rp 2) (%ed in out))
               (#t (%s %NPFX (if (int= rp 1) 1 2)))))        ; DD FD
           ((int= z 6) (%alu y (%m %T1)))
-          (#t `(do ,(%push (%m %PC)) ,(%s %PC (int* y 8)))))))))                              ; RST
+          (#t `(do ,(%push (%m %PC)) ,(%s %PC (int* y 8)) ,(%s %WZ (int* y 8)))))))))                              ; RST
 
 ; The second quarter is LD r,r', its fields read from the opcode, with
 ; HALT where LD (HL),(HL) would be.  The third is the accumulator group.
@@ -682,7 +713,7 @@
        (if (= go 0)
          (if (= ,(%m %NMI) 1)
            (do ,(%push (%m %PC))
-               ,(%s %PC 102)
+               ,(%s %PC 102) ,(%s %WZ 102)
                ,(%s %NMI 0) ,(%s %IFF1 0) ,(%s %HALT 0)
                ,(%s %R `(+ ,(%m %R) 1))
                ,(%s %TICK `(+ ,(%m %TICK) 11))
@@ -692,9 +723,9 @@
                  ,(%s %IFF1 0) ,(%s %IFF2 0) ,(%s %HALT 0)
                  ,(%s %R `(+ ,(%m %R) 1))
                  (if (= ,(%m %IM) 2)
-                   (do ,(%s %PC (%rd16 `(+ (<< ,(%m %I) 8) ,(%m %IVEC))))
+                   (do ,(%s %PC (%rd16 `(+ (<< ,(%m %I) 8) ,(%m %IVEC)))) ,(%s %WZ (%m %PC))
                        ,(%s %TICK `(+ ,(%m %TICK) 19)))
-                   (do ,(%s %PC 56)
+                   (do ,(%s %PC 56) ,(%s %WZ 56)
                        ,(%s %TICK `(+ ,(%m %TICK) 13))))
                  (self a 0))
              (if (< ,(%m %TICK) ,(%m %LIMIT))
@@ -721,6 +752,7 @@
              (if (= ,(%m %PFX) 0) 0
                (if (= ,kind 1)
                  (do ,(%s %EA (%w16 `(+ (%mem-ref-at a (+ 29 ,(%m %PFX))) ,(%signed (%m %T1)))))
+                     ,(%s %WZ (%m %EA))
                      ,(%s %PC (%w16 `(+ ,(%m %PC) 1)))
                      ,(%s %XC `(if (= ,(%m %OP) 54) 5 8))
                      ,(%s %T1 (%m %T2)))
@@ -770,7 +802,7 @@
         (list (lit i) %I 255) (list (lit r) %R 127) (list (lit im) %IM 3)
         (list (lit iff1) %IFF1 1) (list (lit iff2) %IFF2 1) (list (lit halted) %HALT 1)
         (list (lit irq) %IRQ 1) (list (lit nmi) %NMI 1) (list (lit watch) %WATCH 1)
-        (list (lit vector) %IVEC 255)
+        (list (lit vector) %IVEC 255) (list (lit memptr) %WZ 65535)
         (list (lit b2) %ALT 255) (list (lit c2) (int+ %ALT 1) 255) (list (lit d2) (int+ %ALT 2) 255)
         (list (lit e2) (int+ %ALT 3) 255) (list (lit h2) (int+ %ALT 4) 255) (list (lit l2) (int+ %ALT 5) 255)
         (list (lit f2) (int+ %ALT 6) 255) (list (lit a2) (int+ %ALT 7) 255)
@@ -1004,7 +1036,7 @@
         (example "(do (def rom (Z80 program \"3e2a32000076\")) (def ram (first (Bytes zeros 16384))) (def c (Z80 make)) (Z80 map! c 0 1 rom 0 ram 0) (Z80 run! c 24) (list (Z80 get c (lit a)) (Bytes hex (list ram 0 1))))" "(42 \"2a\")"))
       (%map! cpu page count read read-at write write-at))
     (method get (self (param cpu LIST "A processor")
-                      (param name SYMBOL "a b c d e h l f and their alternates a2 to f2; the pairs af bc de hl and af2 bc2 de2 hl2; ix iy pc sp i r; im iff1 iff2 halted irq nmi watch vector; tick; port, port-high or value"))
+                      (param name SYMBOL "a b c d e h l f and their alternates a2 to f2; the pairs af bc de hl and af2 bc2 de2 hl2; ix iy pc sp i r; im iff1 iff2 halted irq nmi watch vector; memptr, the chip's hidden address; tick; port, port-high or value"))
       (doc "A register, a register pair, the clock in states, or the port and value of the IN or OUT a run stopped at."
         (returns INTEGER "Its value")
         (example "(do (def c (Z80 make)) (Z80 set! c (lit hl) 4660) (list (Z80 get c (lit h)) (Z80 get c (lit l))))" "(18 52)"))
