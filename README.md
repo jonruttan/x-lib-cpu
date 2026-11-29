@@ -65,7 +65,7 @@ in the same scratch after the processor's `(I8080 words)`. An expression
 that sets the status word stops the run as before, so only the hot ports
 need writing this way. The Altaid 8800's panel scan and serial line are
 done so in [x-altaid](https://github.com/jonruttan/x-altaid), and the Z80
-Membership Card's one port in [x-zmc](https://github.com/jonruttan/x-zmc).
+Membership Card's one port in [x-z80mc](https://github.com/jonruttan/x-z80mc).
 
 ## How it is checked
 
@@ -85,8 +85,12 @@ Membership Card's one port in [x-zmc](https://github.com/jonruttan/x-zmc).
   (some 17,000 of them, prefixed and block instructions among them): the
   registers and the documented flags agree throughout. `ticks` differs in
   two places, both its own: it leaves `LD IXH,IXL` undone and counts
-  `ADC A,H` as 7 states. ZEXDOC has not been run: it is not on this
-  machine.
+  `ADC A,H` as 7 states.
+- The Z80 passes all 67 groups of ZEXDOC, Frank Cringle's exerciser of
+  the documented instructions and flags, in 46,734,980,009 states, under
+  four minutes compiled (`x -q -f examples/cpm.x -- -z zexdoc.com`).
+  ZEXDOC is GPL and is not kept here; it is in
+  [agn453/ZEXALL](https://github.com/agn453/ZEXALL).
 
 ## Using it
 

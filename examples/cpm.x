@@ -2,24 +2,31 @@
 ;
 ; Usage:
 ;   x -q -f examples/cpm.x -- PROGRAM.COM
+;   x -q -f examples/cpm.x -- -z PROGRAM.COM
+;
+; -z runs it on the Z80, as ZEXDOC and ZEXALL want; the 8080 otherwise.
 ;
 ; The program is loaded at 0100h with 64K of RAM, and BDOS is two calls:
 ; function 2 prints the character in E, function 9 the string at DE up to
 ; its "$".  A jump to 0000h ends the run.  That is what the instruction
-; exercisers need (8080PRE, 8080EXER and their kin), and what this is for:
+; exercisers need (8080PRE, 8080EXER, ZEXDOC and their kin), and what this is for:
 ; it prints what the program prints, then the states it took.
 ;
 ; The address at 0006h is F000h, the top of the program's memory as CP/M
 ; gives it, and BDOS there is OUT 1 and RET; 0000h is OUT 0.
 
 (import cpu/i8080)
+(import cpu/z80)
 (import x/sys/file)
 (import x/codec/bytes)
 (import x/core/doors int& int+ int->char int->ptr mem-copy ptr->int ptr-ref ptr-set! str->ptr str-make)
 
+(def args (rest (Sys args (lit program))))
+(def z80 (if (null? args) #f (str=? (first args) "-z")))
+(def Cpu (if z80 Z80 I8080))
 (def path
-  ((fn (_ args) (if (null? (rest args)) (Err raise (lit value) "cpm: no program named" ()) (first (rest args))))
-   (Sys args (lit program))))
+  ((fn (_ args) (if (null? args) (Err raise (lit value) "cpm: no program named" ()) (first args)))
+   (if z80 (rest args) args)))
 
 (def mem (first (Bytes zeros 65536)))
 (def memp (str->ptr mem))
@@ -37,32 +44,32 @@
 (put 5 (list 195 0 240))              ; JMP F000h
 (put 61440 (list 211 1 201))          ; OUT 1 ; RET
 
-(def cpu (I8080 make))
-(I8080 map! cpu 0 4 mem 0 mem 0)
-(I8080 set! cpu (lit pc) 256)
-(unless (I8080 jit!) (display "cpm: no compiled processor here; this will be slow\n"))
+(def cpu (Cpu make))
+(Cpu map! cpu 0 4 mem 0 mem 0)
+(Cpu set! cpu (lit pc) 256)
+(unless (Cpu jit!) (display "cpm: no compiled processor here; this will be slow\n"))
 
 (def bdos
   (fn (_)
-    (def f (I8080 get cpu (lit c)))
+    (def f (Cpu get cpu (lit c)))
     (match
-      ((= f 2) (display (int->char (I8080 get cpu (lit e)))))
+      ((= f 2) (display (int->char (Cpu get cpu (lit e)))))
       ((= f 9)
         ((fn (self at)
            (unless (= (byte at) 36)
              (do (display (int->char (byte at))) (self (int& (int+ at 1) 65535)))))
-         (I8080 get cpu (lit de))))
+         (Cpu get cpu (lit de))))
       (#t ()))))
 
 ((fn (self)
-   (def why (I8080 run! cpu 4611686018427387904))
+   (def why (Cpu run! cpu 4611686018427387904))
    (match
      ((eq? why (lit out))
-       (unless (= (I8080 get cpu (lit port)) 0) (do (bdos) (self))))
-     ((eq? why (lit in)) (do (I8080 set! cpu (lit a) 0) (self)))
+       (unless (= (Cpu get cpu (lit port)) 0) (do (bdos) (self))))
+     ((eq? why (lit in)) (do (if z80 (Z80 input! cpu 0) (I8080 set! cpu (lit a) 0)) (self)))
      (#t ()))))
 
 (newline)
-(display (I8080 get cpu (lit tick)))
+(display (Cpu get cpu (lit tick)))
 (display " states")
 (newline)
