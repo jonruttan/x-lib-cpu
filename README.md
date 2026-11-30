@@ -91,7 +91,9 @@ Membership Card's one port in [x-z80mc](https://github.com/jonruttan/x-z80mc).
 - The Z80 passes all 67 groups of ZEXDOC, Frank Cringle's exerciser of
   the documented instructions and flags, and all 67 of ZEXALL, which
   checks bits 3 and 5 too: 46,734,980,009 states each, under four minutes
-  compiled (`x -q -f examples/cpm.x -- -z zexall.com`). Both are GPL and
+  compiled (`x -q -f examples/cpm.x -- -z zexall.com`). Starting it is
+  heavy: building the Z80 from source and compiling it went past 3.1 GB
+  of memory footprint before the exerciser ran, so run one at a time. Both are GPL and
   are not kept here; they are in
   [agn453/ZEXALL](https://github.com/agn453/ZEXALL).
 
