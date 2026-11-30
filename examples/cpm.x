@@ -12,6 +12,11 @@
 ; exercisers need (8080PRE, 8080EXER, ZEXDOC and their kin), and what this is for:
 ; it prints what the program prints, then the states it took.
 ;
+; It is heavy to start.  Run from source, as here, building the Z80 took
+; 1.8 GB of memory footprint before the program ran, and compiling it with
+; jit! went past 3.1 GB (2026-11-29, measured under a guard); the 8080 has
+; not been measured.  Run one at a time, with nothing else heavy beside it.
+;
 ; The address at 0006h is F000h, the top of the program's memory as CP/M
 ; gives it, and BDOS there is OUT 1 and RET; 0000h is OUT 0.
 
@@ -19,6 +24,7 @@
 (import cpu/z80)
 (import x/sys/file)
 (import x/codec/bytes)
+(import x/sys/gc)
 (import x/core/doors int& int+ int->char int->ptr mem-copy ptr->int ptr-ref ptr-set! str->ptr str-make)
 
 (def args (rest (Sys args (lit program))))
@@ -61,13 +67,19 @@
          (Cpu get cpu (lit de))))
       (#t ()))))
 
-((fn (self)
-   (def why (Cpu run! cpu 4611686018427387904))
+; The run goes a slice of 4M states at a time, so the loop comes round
+; even while the program makes no call, and collects every 16th time: x
+; collects only when asked.
+((fn (self n)
+   (when (= (int& n 15) 0) (Heap collect))
+   (def why (Cpu run! cpu (int+ (Cpu get cpu (lit tick)) 4194304)))
    (match
+     ((eq? why (lit limit)) (self (int+ n 1)))
      ((eq? why (lit out))
-       (unless (= (Cpu get cpu (lit port)) 0) (do (bdos) (self))))
-     ((eq? why (lit in)) (do (if z80 (Z80 input! cpu 0) (I8080 set! cpu (lit a) 0)) (self)))
-     (#t ()))))
+       (unless (= (Cpu get cpu (lit port)) 0) (do (bdos) (self (int+ n 1)))))
+     ((eq? why (lit in)) (do (if z80 (Z80 input! cpu 0) (I8080 set! cpu (lit a) 0)) (self (int+ n 1))))
+     (#t ())))
+ 0)
 
 (newline)
 (display (Cpu get cpu (lit tick)))
